@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,7 +51,7 @@ func TestAccountFiles(t *testing.T) {
 		t.Fatal("bad credentials")
 	}
 	endpoint := "me:" + auth[2] + "@proxy.example.org:443"
-	if read("links.txt", 0600) != "naive+https://"+endpoint+"#naive-https\nnaive+quic://"+endpoint+"#naive-quic\n" {
+	if read("links.txt", 0600) != "naive+https://"+endpoint+"#me-https\nnaive+quic://"+endpoint+"#me-quic\n" {
 		t.Fatal("bad import links")
 	}
 	if !strings.Contains(read("client.json", 0600), "https://"+endpoint) {
@@ -83,5 +85,19 @@ update_components "$1"
 		if err != nil || string(out) != tc.want+"\nUpdate check complete.\n" {
 			t.Errorf("%s: %v: %s", tc.target, err, out)
 		}
+	}
+}
+
+func TestDownloadOutput(t *testing.T) {
+	scan := bufio.NewScanner(strings.NewReader("Downloading\n\r## 10%\r##### 50%\r########## 100%\nVerified"))
+	scan.Split(splitUpdateLine)
+	var lines []string
+	for scan.Scan() {
+		if line := scan.Text(); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if !slices.Equal(lines, []string{"Downloading", "## 10%", "##### 50%", "########## 100%", "Verified"}) || scan.Err() != nil {
+		t.Fatalf("download output: %q, %v", lines, scan.Err())
 	}
 }

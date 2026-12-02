@@ -109,6 +109,13 @@ enable_bbr() {
     say 'TCP BBR is enabled.'
 }
 
+download_asset() {
+    local -a meter=(--silent)
+    if [[ ${updating:-0} == 1 ]]; then meter=(--progress-bar); fi
+    curl -q --fail --show-error --location --proto '=https' --proto-redir '=https' \
+        --retry 2 --connect-timeout 10 --max-time 120 "${meter[@]}" --output "$2" "$1"
+}
+
 fetch_caddy() {
     local archive=$work/$archive_name candidate metadata archive_sha
     local -a candidates=()
@@ -130,10 +137,8 @@ fetch_caddy() {
     [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && $archive_sha =~ ^sha256:[0-9a-f]{64}$ ]] \
         || die 'GitHub did not provide a valid release tag and SHA-256 digest.'
     say "Downloading NaiveProxy server $release."
-    curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --retry 2 --connect-timeout 10 --max-time 120 \
-        "https://github.com/klzgrad/forwardproxy/releases/download/$release/$archive_name" \
-        --output "$archive" || die 'Could not download the NaiveProxy server.'
+    download_asset "https://github.com/klzgrad/forwardproxy/releases/download/$release/$archive_name" "$archive" || die 'Could not download the NaiveProxy server.'
+    say 'Verifying the server archive.'
     printf '%s  %s\n' "${archive_sha#sha256:}" "$archive" | sha256sum --status --check \
         || die 'The server archive failed its SHA-256 check.'
     mkdir "$work/unpacked"
@@ -167,8 +172,9 @@ stage_console() {
     [[ $lookup == latest || $lookup == "tags/$tag" ]] || die 'Mismatched naivectl release.'
     digest=$(jq -er --arg name "$asset" '[.assets[] | select(.name == $name and .state == "uploaded")] | select(length == 1) | .[0].digest' "$work/ctl-release.json")
     [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die 'Missing naivectl asset digest.'
-    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
-        "https://github.com/$ctl_repo/releases/download/$tag/$asset" -o "$work/naivectl"
+    say "Downloading naivectl $tag."
+    download_asset "https://github.com/$ctl_repo/releases/download/$tag/$asset" "$work/naivectl"
+    say 'Verifying the console binary.'
     printf '%s  %s\n' "${digest#sha256:}" "$work/naivectl" | sha256sum --status --check || die 'naivectl failed verification.'
     chmod 0700 "$work/naivectl"
     [[ $("$work/naivectl" --version) == "naivectl $tag" ]] || die 'Unexpected naivectl executable version.'
@@ -285,12 +291,25 @@ restore_previous_caddy() {
     systemctl restart naiveproxy.service
 }
 
+refresh_link_labels() {
+    local links account
+    for links in "$config_dir"/clients/*/links.txt; do
+        [[ -f $links ]] || continue
+        account=$(basename "$(dirname "$links")")
+        [[ $account =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die 'Unexpected client directory.'
+        if [[ $account != naive ]] && grep -Eq '#naive-(https|quic)$' "$links"; then
+            sed -i -E "s/#naive-(https|quic)$/#$account-\\1/" "$links"
+        fi
+    done
+}
+
 reuse_service() {
     local directive extra auth
     local -a accounts
     [[ $(stat -c '%u:%a:%F' "$config_dir/domain") == '0:600:regular file' &&
         -f $unit && -x $binary && -f $bbr_file && -f $caddyfile ]] || die 'The existing NaiveProxy installation is incomplete.'
     [[ $(< "$config_dir/domain") == "$domain" ]] || die 'A different proxy domain is already configured.'
+    refresh_link_labels
     accounts=("$config_dir"/clients/*/auth.caddy)
     auth=${accounts[0]}
     if [[ -f $config_dir/clients/me/auth.caddy ]]; then auth=$config_dir/clients/me/auth.caddy; fi
@@ -346,7 +365,7 @@ write_client_files() {
     "proxy": "https://$url"
 }
 EOF
-    printf 'naive+https://%s#naive-https\nnaive+quic://%s#naive-quic\n' "$url" "$url" > "$work/links.txt"
+    printf 'naive+https://%s#%s-https\nnaive+quic://%s#%s-quic\n' "$url" "$client_user" "$url" "$client_user" > "$work/links.txt"
     install -m 0600 "$work/config.json" "$config_dir/clients/$client_user/client.json"
     install -m 0600 "$work/links.txt" "$config_dir/clients/$client_user/links.txt"
 }
@@ -719,6 +738,7 @@ install_console() {
         staged_binary=$(mktemp -- "$ctl.next.XXXXXXXX")
         install -m 0755 "$work/naivectl" "$staged_binary"
         mv -fT -- "$staged_binary" "$ctl"
+        say 'Installed the new console binary.'
         staged_binary=
     fi
     "$ctl" --version
@@ -734,6 +754,7 @@ update_components() {
     begin_operation
     [[ -f $config_dir/domain ]] || die 'No naivectl-managed installation found.'
     if [[ $target == tui ]]; then
+        refresh_link_labels
         stage_console
     else
         domain=$(< "$config_dir/domain")

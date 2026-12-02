@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	_ "embed"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -23,11 +26,52 @@ var version = "dev"
 //go:embed install.sh
 var installer string
 
-func updateComponents(target string) (string, error) {
+const installedConsole = "/usr/local/bin/naivectl"
+
+func updateComponents(target string, report func(string)) error {
 	cmd := exec.Command("/bin/bash", "/dev/stdin", "--update", target)
 	cmd.Stdin = strings.NewReader(strings.ReplaceAll(installer, "\r\n", "\n"))
-	log, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(log)), err
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	scanner := bufio.NewScanner(pipe)
+	scanner.Split(splitUpdateLine)
+	for scanner.Scan() {
+		if line := strings.TrimSpace(scanner.Text()); line != "" {
+			report(line)
+		}
+	}
+	if err = scanner.Err(); err != nil {
+		pipe.Close()
+		cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
+}
+
+// curl redraws its progress bar with carriage returns even when output is piped.
+func splitUpdateLine(data []byte, eof bool) (int, []byte, error) {
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if eof && len(data) > 0 {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func clientDetails(name, domain string) string {
+	dir := filepath.Join(config, "clients", name)
+	changed := "Unavailable"
+	if info, e := os.Stat(filepath.Join(dir, "auth.caddy")); e == nil {
+		changed = info.ModTime().UTC().Format("2006-01-02 15:04 UTC")
+	}
+	return fmt.Sprintf("Account        %s\nEndpoint       %s:443\nTransports     HTTPS (HTTP/2), QUIC (HTTP/3)\nCredentials    Updated %s\nClient config  %s\nSaved links    %s", name, domain, changed, filepath.Join(dir, "client.json"), filepath.Join(dir, "links.txt"))
 }
 
 func siteStatus(path string) string {
@@ -76,7 +120,12 @@ func overview(domain string) string {
 		}
 		return "Listening"
 	}
-	return fmt.Sprintf("Domain          %s\nService         %s\nActive since    %s\nTLS expires     %s\nTCP 443         %s\nUDP 443         %s\nTCP congestion  %s\n\n%s", domain, output("systemctl", "is-active", service), output("systemctl", "show", service, "-p", "ActiveEnterTimestamp", "--value"), cert, listener("-Hltn"), listener("-Hlun"), output("sysctl", "-n", "net.ipv4.tcp_congestion_control"), siteStatus("/var/www/html"))
+	site := siteStatus("/var/www/html")
+	tone := "gold"
+	if strings.HasPrefix(site, "Website files present") {
+		tone = "lightgreen"
+	}
+	return fmt.Sprintf("[aqua::b]PROXY[-:-:-]\nDomain          %s\nService         %s\nActive since    %s\nTLS expires     %s\n\n[aqua::b]NETWORK[-:-:-]\nTCP 443         %s\nUDP 443         %s\nTCP congestion  %s\n\n[aqua::b]WEBSITE[-:-:-]\n[%s]%s[-]", tview.Escape(domain), output("systemctl", "is-active", service), output("systemctl", "show", service, "-p", "ActiveEnterTimestamp", "--value"), cert, listener("-Hltn"), listener("-Hlun"), output("sysctl", "-n", "net.ipv4.tcp_congestion_control"), tone, tview.Escape(site))
 }
 
 func run() error {
@@ -85,35 +134,76 @@ func run() error {
 		return err
 	}
 	domain := strings.TrimSpace(string(data))
+	tview.Styles.PrimitiveBackgroundColor = tcell.ColorBlack
+	tview.Styles.ContrastBackgroundColor = tcell.ColorDarkSlateGray
+	tview.Styles.BorderColor = tcell.ColorDarkCyan
+	tview.Styles.TitleColor = tcell.ColorAqua
+	tview.Styles.PrimaryTextColor = tcell.ColorWhite
+	tview.Styles.SecondaryTextColor = tcell.ColorSilver
 	app := tview.NewApplication()
+	restart := false
 	pages := tview.NewPages()
 	body := tview.NewPages()
 	header := tview.NewTextView().SetDynamicColors(true)
-	footer := tview.NewTextView().SetWrap(true)
+	footer := tview.NewTextView().SetWrap(true).SetTextColor(tcell.ColorSilver)
 	panel := func(title string) *tview.TextView {
 		v := tview.NewTextView()
-		v.SetBorder(true).SetTitle(" " + title + " ")
+		v.SetBorder(true).SetTitle(" "+title+" ").SetTitleAlign(tview.AlignLeft).SetBorderPadding(0, 0, 1, 1)
 		return v
 	}
-	status, logs := panel("Overview"), panel("Service journal")
+	status, logs := panel("Server health"), panel("Service journal")
+	status.SetDynamicColors(true)
 	clients := tview.NewList().ShowSecondaryText(false)
 	clients.SetBorder(true).SetTitle(" Clients ")
 	updates := tview.NewList().ShowSecondaryText(false)
 	updates.SetBorder(true).SetTitle(" Updates ")
+	for _, list := range []*tview.List{clients, updates} {
+		list.SetSelectedBackgroundColor(tcell.ColorTeal).SetSelectedTextColor(tcell.ColorWhite)
+		list.SetTitleAlign(tview.AlignLeft).SetBorderPadding(0, 0, 1, 1)
+	}
+	details := panel("Account details")
+	clients.SetChangedFunc(func(_ int, name, _ string, _ rune) { details.SetText(clientDetails(name, domain)) })
+	// The grid places details beside the list only when both columns fit.
+	accounts := tview.NewGrid().SetColumns(0, 0).SetRows(0)
+	accounts.AddItem(clients, 0, 0, 1, 2, 0, 0, true)
+	accounts.AddItem(clients, 0, 0, 1, 1, 0, 110, true)
+	accounts.AddItem(details, 0, 1, 1, 1, 0, 110, false)
 	body.AddPage("4", updates, true, false)
-	body.AddPage("1", status, true, true).AddPage("2", clients, true, false).AddPage("3", logs, true, false)
+	body.AddPage("1", status, true, true).AddPage("2", accounts, true, false).AddPage("3", logs, true, false)
 	frame := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(header, 1, 0, false).AddItem(body, 0, 1, true).AddItem(footer, 2, 0, false)
 	pages.AddPage("main", frame, true, true)
 	tab := "1"
-	refresh := func() {
+	var dialogGrid *tview.Grid
+	openDialog := func(content tview.Primitive) {
+		dialogGrid = tview.NewGrid().AddItem(content, 1, 1, 1, 1, 0, 0, true)
+		pages.AddPage("dialog", dialogGrid, true, true)
+		app.SetFocus(content)
+	}
+	app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
+		w, h := screen.Size()
+		if dialogGrid != nil {
+			dw, dh := min(w, 96), min(h, 26)
+			dialogGrid.SetColumns((w-dw)/2, dw, w-dw-(w-dw)/2).SetRows((h-dh)/2, dh, h-dh-(h-dh)/2)
+		}
+
 		tabs := []string{"1 Overview", "2 Clients", "3 Logs", "4 Updates"}
 		for i, label := range tabs {
 			if label[:1] == tab {
 				tabs[i] = "[black:teal:b] " + label + " [-:-:-]"
 			}
 		}
-		header.SetText(" naivectl   " + strings.Join(tabs, "   ") + "     " + tview.Escape(domain))
-		footer.SetText(" 1-4 Navigate   r Refresh   q Quit")
+		heading := "[aqua::b] naivectl [-:-:-]  " + strings.Join(tabs, "  ")
+		if w >= 90 {
+			heading += "     " + tview.Escape(domain) + "  ·  " + version
+		}
+		if w < 64 {
+			heading = "[aqua::b] naivectl [-:-:-]    ‹ " + tabs[int(tab[0]-'1')] + " ›"
+		}
+		header.SetText(heading)
+		return false
+	})
+	refresh := func() {
+		footer.SetText(" ←/→ Pages   r Refresh   q Quit")
 		body.SwitchToPage(tab)
 		switch tab {
 		case "1":
@@ -122,20 +212,24 @@ func run() error {
 		case "2":
 			index := clients.GetCurrentItem()
 			clients.Clear()
+			details.SetText("")
 			names, e := clientNames(config)
 			for _, n := range names {
 				clients.AddItem(n, "", 0, nil)
 			}
 			if len(names) > 0 {
 				clients.SetCurrentItem(min(max(0, index), len(names)-1))
+				n, _ := clients.GetItemText(clients.GetCurrentItem())
+				details.SetText(clientDetails(n, domain))
 			}
-			footer.SetText(" ↑↓ Select   Enter Links   a Add   p Rotate   d Revoke   1-4 Navigate   q Quit")
+			clients.SetTitle(fmt.Sprintf(" Clients · %d ", len(names)))
+			footer.SetText(" ↑↓ Select   Enter Details   a Add   p Rotate   d Revoke   ←/→ Pages   q Quit")
 			if e != nil {
 				footer.SetText(e.Error())
 			}
 			app.SetFocus(clients)
 		case "4":
-			footer.SetText(" Up/Down Select   Enter Review update   1-4 Navigate   q Quit")
+			footer.SetText(" Up/Down Select   Enter Review update   ←/→ Pages   q Quit")
 			app.SetFocus(updates)
 		case "3":
 			logs.SetText(output("journalctl", "-u", service, "-n", "150", "--no-pager", "-o", "short-iso"))
@@ -143,7 +237,7 @@ func run() error {
 			app.SetFocus(logs)
 		}
 	}
-	dismiss := func() { pages.RemovePage("dialog"); refresh() }
+	dismiss := func() { dialogGrid = nil; pages.RemovePage("dialog"); refresh() }
 	message := func(s string) {
 		m := tview.NewModal().SetText(s).AddButtons([]string{"Close"}).SetDoneFunc(func(int, string) { dismiss() })
 		pages.AddPage("dialog", m, true, true)
@@ -185,22 +279,49 @@ func run() error {
 					return
 				}
 				busy = true
-				wait := tview.NewModal().SetText("Checking releases and applying the selected update...")
-				pages.AddPage("dialog", wait, true, true)
-				app.SetFocus(wait)
+				logView := tview.NewTextView().SetWrap(true)
+				hint := tview.NewTextView().SetTextColor(tcell.ColorAqua).SetText(" Download and verification in progress…")
+				box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(logView, 0, 1, true).AddItem(hint, 2, 0, false)
+				box.SetBorder(true).SetTitle(" "+item.label+" ").SetBorderPadding(1, 0, 1, 1)
+				openDialog(box)
+				var history strings.Builder
+				before, _ := os.Stat(installedConsole)
 				go func() {
-					result, err := updateComponents(item.target)
+					err := updateComponents(item.target, func(line string) {
+						app.QueueUpdateDraw(func() {
+							// Keep the latest progress frame in place, and the full stage history.
+							if strings.HasPrefix(line, "#") || strings.HasSuffix(line, "%") {
+								hint.SetText(line)
+							} else {
+								history.WriteString(line + "\n")
+								logView.SetText(history.String()).ScrollToEnd()
+								hint.SetText(" Working…")
+							}
+						})
+					})
 					app.QueueUpdateDraw(func() {
 						busy = false
+						hint.SetText(" Esc Close   ↑↓ Scroll")
+						after, _ := os.Stat(installedConsole)
 						if err != nil {
-							result = "Update failed (" + err.Error() + ").\n" + result
-						} else if item.target != "proxy" {
-							result += "\nReopen naivectl to use the installed version."
+							box.SetTitle(" Update failed ").SetTitleColor(tcell.ColorSalmon)
+							fmt.Fprintln(&history, err)
+						} else {
+							box.SetTitle(" Update complete ").SetTitleColor(tcell.ColorLightGreen)
+							if item.target != "proxy" && after != nil && (before == nil || !os.SameFile(before, after)) {
+								hint.SetText(" Restart naivectl now?   R Restart now   Esc Later")
+								logView.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
+									if k.Rune() == 'r' || k.Rune() == 'R' {
+										restart = true
+										app.Stop()
+										return nil
+									}
+									return k
+								})
+							}
 						}
-						view := panel(" Update result - Esc to close ")
-						view.SetText(result)
-						pages.AddPage("dialog", view, true, true)
-						app.SetFocus(view)
+						logView.SetText(history.String()).ScrollToEnd()
+						app.SetFocus(logView)
 					})
 				}()
 			})
@@ -219,6 +340,15 @@ func run() error {
 				return nil
 			}
 			return k
+		}
+		if k.Key() == tcell.KeyLeft || k.Key() == tcell.KeyRight {
+			step := 1
+			if k.Key() == tcell.KeyLeft {
+				step = 3
+			}
+			tab = string(rune('1' + (int(tab[0]-'1')+step)%4))
+			refresh()
+			return nil
 		}
 		switch k.Rune() {
 		case '1', '2', '3', '4':
@@ -246,7 +376,7 @@ func run() error {
 			})
 			box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(input, 1, 0, true)
 			box.SetBorder(true).SetTitle(" Add client · Enter to continue · Esc to cancel ")
-			pages.AddPage("dialog", box, true, true)
+			openDialog(box)
 			app.SetFocus(input)
 			return nil
 		}
@@ -261,9 +391,9 @@ func run() error {
 				message(e.Error())
 			} else {
 				card := panel(name + " · Esc to close")
-				card.SetText(string(links) + "\nClient files: " + filepath.Dir(file))
-				pages.AddPage("dialog", card, true, true)
-				app.SetFocus(card)
+				display := strings.ReplaceAll(string(links), "#naive-", "#"+name+"-")
+				card.SetText(clientDetails(name, domain) + "\n\n" + display)
+				openDialog(card)
 			}
 			return nil
 		}
@@ -278,7 +408,13 @@ func run() error {
 		return k
 	})
 	refresh()
-	return app.SetRoot(pages, true).Run()
+	if err := app.SetRoot(pages, true).Run(); err != nil {
+		return err
+	}
+	if restart {
+		return syscall.Exec(installedConsole, []string{installedConsole}, os.Environ())
+	}
+	return nil
 }
 
 func main() {

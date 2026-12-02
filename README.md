@@ -2,16 +2,16 @@
 
 `naivectl` is a keyboard-driven Linux terminal console for running your own NaiveProxy server. Use it over SSH to check server health, issue connection links, rotate a client's password, revoke access, and read the service journal. The installer provisions the console and proxy together. A fresh installation starts with exactly one client named `me`.
 
-Open the console with **`sudo naivectl`**. It starts on Overview and uses the available terminal space.
+Open the console with **`sudo naivectl`**. It starts on Overview. The layout follows the terminal’s rows and columns as you resize the window or zoom the font. At 110 columns the client list and account details appear side by side. In smaller windows press Enter on a client to open its details.
 
 | Screen | Keyboard controls |
 | --- | --- |
 | **1 Overview** | Check the service, TLS expiry, TCP and UDP listeners, and TCP congestion control. A notice appears when `/var/www/html` is missing or empty. Press `r` to refresh. |
-| **2 Clients** | Select with the arrow keys. Press Enter for HTTPS and QUIC links, `a` to add a client, `p` to rotate its password, or `d` to revoke access. Esc closes a dialog. |
+| **2 Clients** | Select with Up and Down. Press Enter for the endpoint, credential modification time, export paths, and named HTTPS and QUIC links, `a` to add a client, `p` to rotate its password, or `d` to revoke access. Esc closes a dialog. |
 | **3 Logs** | Scroll recent service journal entries with the arrow keys or Page Up and Page Down. Press `r` to fetch new entries. |
 | **4 Updates** | Select **Update TUI**, **Update NaiveProxy**, or **Update everything** with the arrow keys, then press Enter to review and confirm. |
 
-Press `1`, `2`, `3`, or `4` to switch screens and `q` to quit. Client changes require confirmation and briefly restart the proxy. At least one account must remain.
+Use Left and Right to switch screens (1–4 are shortcuts) and `q` to quit. Client changes require confirmation and briefly restart the proxy. At least one account must remain.
 
 ## Install naivectl and NaiveProxy
 
@@ -37,8 +37,8 @@ Use an x86-64 VPS with systemd running Ubuntu 24.04 or 26.04 LTS, or Debian 12 o
 Enter the domain when prompted. The installer configures automatic TLS and TCP BBR, installs `/usr/local/bin/naivectl`, and prints two import links for the initial client.
 
 ```text
-naive+https://me:PASSWORD@DOMAIN:443#naive-https
-naive+quic://me:PASSWORD@DOMAIN:443#naive-quic
+naive+https://me:PASSWORD@DOMAIN:443#me-https
+naive+quic://me:PASSWORD@DOMAIN:443#me-quic
 ```
 
 Import either link into a compatible client. For the official NaiveProxy CLI, securely copy `/etc/naiveproxy/clients/me/client.json` to your device and run `naive client.json`. The client listens on `127.0.0.1:1080`. Set the JSON proxy scheme to `quic://` to use QUIC with the CLI.
@@ -63,7 +63,7 @@ Enter your domain when prompted. On a fresh VPS, this mode creates the client `m
 
 ## Update naivectl and NaiveProxy
 
-Open **4 Updates** in `sudo naivectl` and choose the component. TUI-only updates replace the console binary and take effect when you reopen it. Server updates use the existing domain and accounts, with a readiness check and automatic binary rollback. The update menu skips installation prompts and firewall configuration.
+Open **4 Updates** in `sudo naivectl` and choose the component. The update dialog streams download progress, verification, and the final result. After a console upgrade, select Restart now or keep working and reopen it later. Server updates use the existing domain and accounts, with a readiness check and automatic binary rollback. The update menu skips installation prompts and firewall configuration.
 
 Alternatively, run the same installation command again and enter the installed domain. Updates are administrator-initiated. The installer fetches the latest stable console release from this repository and the latest stable proxy server release from `klzgrad/forwardproxy`. It verifies each download against the SHA-256 digest in its GitHub release metadata and checks the console's embedded version.
 

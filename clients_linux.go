@@ -58,7 +58,7 @@ func writeAccount(dir, name, domain string, gid int) error {
 	if err := os.Chmod(dir, 0750); err != nil {
 		return err
 	}
-	links := "naive+https://" + endpoint + "#naive-https\nnaive+quic://" + endpoint + "#naive-quic\n"
+	links := "naive+https://" + endpoint + "#" + name + "-https\nnaive+quic://" + endpoint + "#" + name + "-quic\n"
 	if err := os.WriteFile(filepath.Join(dir, "links.txt"), []byte(links), 0600); err != nil {
 		return err
 	}
