@@ -1,0 +1,32 @@
+name: Release naivectl
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check and build
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          bash -n install.sh
+          shellcheck install.sh
+          go test ./...
+          go build -trimpath -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o naivectl-linux-amd64 .
+          test "$(./naivectl-linux-amd64 --version)" = "naivectl $GITHUB_REF_NAME"
+      - name: Publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sed -i "s|^readonly ctl_release_path=latest$|readonly ctl_release_path=tags/$GITHUB_REF_NAME|" install.sh
+          grep -Fxq "readonly ctl_release_path=tags/$GITHUB_REF_NAME" install.sh
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes naivectl-linux-amd64 install.sh
+          gh release edit "$GITHUB_REF_NAME" --draft=false
