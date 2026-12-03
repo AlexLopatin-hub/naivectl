@@ -769,7 +769,7 @@ record_server_release() {
 }
 
 check_component() {
-    local component=$1 updating=1 tag digest archive_sha current= latest state=current
+    local component=$1 updating=1 tag digest archive_sha current='' latest state=current
     begin_operation
     case "$component" in
         tui)
