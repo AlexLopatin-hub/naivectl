@@ -1,5 +1,15 @@
 # naivectl
 
+## Quick start
+
+Point your domain to the VPS and allow inbound TCP 80/443 and UDP 443. Connect over SSH and run the installer:
+
+```bash
+sudo bash -c 'bash <(curl -fsSL https://github.com/AlexLopatin-hub/naivectl/releases/latest/download/install.sh)'
+```
+
+Enter your domain when prompted. After installation, run `sudo naivectl` to open the console.
+
 `naivectl` is a keyboard-driven Linux terminal console for running your own NaiveProxy server. Use it over SSH to check server health, issue connection links, rotate a client's password, revoke access, and read the service journal. The installer provisions the console and proxy together. A fresh installation starts with exactly one client named `me`.
 
 Open the console with **`sudo naivectl`**. It starts on Overview. The layout follows the terminal’s rows and columns as you resize the window or zoom the font. Overview always stacks service, network and TLS, and website status vertically. At 100 columns or wider, the journal fills the right column; in narrower windows it appears below the status panels. At 110 columns the client list and account details appear side by side. The selected account previews both links with a masked password. Use H/Q to copy the full HTTPS/QUIC link or Enter to reveal both. In smaller windows press Enter on a client to open its details.
