@@ -170,7 +170,7 @@ func overview(domain string) (string, string, string) {
 	if err == nil {
 		count = fmt.Sprint(len(names))
 	}
-	serviceInfo := fmt.Sprintf("Domain        %s\nService       %s\nActive since  %s\nClients       %s\nConsole       %s", domain, output("systemctl", "is-active", service), output("systemctl", "show", service, "-p", "ActiveEnterTimestamp", "--value"), count, version)
+	serviceInfo := fmt.Sprintf("Domain        %s\nService       %s\nActive since  %s\nClients       %s", domain, output("systemctl", "is-active", service), output("systemctl", "show", service, "-p", "ActiveEnterTimestamp", "--value"), count)
 	networkInfo := fmt.Sprintf("TCP 443         %s\nUDP 443         %s\nTCP congestion  %s\nTLS expires     %s", listener("-Hltn"), listener("-Hlun"), output("sysctl", "-n", "net.ipv4.tcp_congestion_control"), cert)
 	return serviceInfo, networkInfo, "[" + tone + "]" + tview.Escape(site) + "[-]"
 
@@ -222,7 +222,7 @@ func (r releaseCheck) summary(component string) string {
 }
 
 func overviewGrid(status, network, site, events tview.Primitive) *tview.Grid {
-	grid := tview.NewGrid().SetRows(7, 6, 4, -1).SetColumns(-2, -3)
+	grid := tview.NewGrid().SetRows(7, 7, 4, -1).SetColumns(-2, -3)
 	for row, pane := range []tview.Primitive{status, network, site} {
 		grid.AddItem(pane, row, 0, 1, 2, 0, 0, false)
 		grid.AddItem(pane, row, 0, 1, 1, 0, 100, false)
@@ -255,8 +255,8 @@ func run() error {
 		v.SetBorder(true).SetTitle(" "+title+" ").SetTitleAlign(tview.AlignLeft).SetBorderPadding(0, 0, 1, 1)
 		return v
 	}
-	status, logs := panel("Server health"), panel("Service journal")
-	network, site, events := panel("Network and TLS"), panel("Website"), panel("Recent events")
+	status, logs := panel("Server health"), panel("Service journal · Live")
+	network, site, events := panel("Network and TLS"), panel("Website"), panel("Recent events · Live")
 	site.SetDynamicColors(true)
 	dashboard := overviewGrid(status, network, site, events)
 	clients := tview.NewList().ShowSecondaryText(false)
@@ -317,26 +317,39 @@ func run() error {
 				tabs[i] = "[black:teal:b] " + label + " [-:-:-]"
 			}
 		}
-		heading := "[aqua::b] naivectl [-:-:-]  " + strings.Join(tabs, "  ")
-		if w >= 90 {
-			heading += "     " + tview.Escape(domain) + "  ·  " + version
-		}
+		brand := "[aqua::b] naivectl[-:-:-] [gray]" + tview.Escape(version) + "[-]"
+		heading := brand + "   " + strings.Join(tabs, "  ")
 		if w < 64 {
-			heading = "[aqua::b] naivectl [-:-:-]    ‹ " + tabs[int(tab[0]-'1')] + " ›"
+			heading = brand + "   ‹ " + tabs[int(tab[0]-'1')] + " ›"
 		}
+
 		header.SetText(heading)
 		return false
 	})
+	ctx, stopMonitoring := context.WithCancel(context.Background())
+	defer stopMonitoring()
+	var journal journalBuffer
+	paused := false
+	flushJournal := func() {
+		if text := journal.drain(paused); text != "" {
+			fmt.Fprint(logs, text)
+			fmt.Fprint(events, text)
+			logs.ScrollToEnd()
+			events.ScrollToEnd()
+		}
+	}
+	requestStatus := make(chan struct{}, 1)
+	var cancelTest context.CancelFunc
 	refresh := func() {
 		footer.SetText(" ←/→ Pages   r Refresh   q Quit")
 		body.SwitchToPage(tab)
 		switch tab {
 		case "1":
-			svc, netInfo, siteInfo := overview(domain)
-			status.SetText(svc)
-			network.SetText(netInfo)
-			site.SetText(siteInfo)
-			events.SetText(output("journalctl", "-u", service, "-n", "150", "--no-pager", "-o", "short-iso")).ScrollToEnd()
+			select {
+			case requestStatus <- struct{}{}:
+			default:
+			}
+			footer.SetText(" ←/→ Pages   S Speedtest   Space Pause/resume logs   R Refresh   Q Quit")
 			app.SetFocus(events)
 		case "2":
 			index := clients.GetCurrentItem()
@@ -364,8 +377,8 @@ func run() error {
 			footer.SetText(" ↑↓ Select   Enter Check   ←/→ Pages   q Quit")
 			app.SetFocus(updates)
 		case "3":
-			logs.SetText(output("journalctl", "-u", service, "-n", "150", "--no-pager", "-o", "short-iso"))
-			logs.ScrollToEnd()
+			flushJournal()
+			footer.SetText(" ←/→ Pages   Space Pause/resume logs   ↑↓ Scroll   Q Quit")
 			app.SetFocus(logs)
 		}
 	}
@@ -396,82 +409,70 @@ func run() error {
 		app.SetFocus(m)
 	}
 	busy := false
-	offerUpdate := func(target, summary string) {
-		prompt := summary + "\n\nInstall the available update now?"
-		if target != "tui" {
-			prompt += " A server upgrade briefly restarts the proxy."
-		}
-		m := tview.NewModal().SetText(prompt).AddButtons([]string{"Cancel", "Update"})
-		m.SetDoneFunc(func(i int, _ string) {
-			if i != 1 {
-				dismiss()
-				return
-			}
-			busy = true
-			logView := tview.NewTextView().SetWrap(true)
-			hint := tview.NewTextView().SetTextColor(tcell.ColorAqua).SetText(" Download and verification in progress…")
-			box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(logView, 0, 1, true).AddItem(hint, 2, 0, false)
-			box.SetBorder(true).SetTitle(" Installing update ").SetBorderPadding(1, 0, 1, 1)
-			openDialog(box, 0)
-			var history strings.Builder
-			before, _ := os.Stat(installedConsole)
-			go func() {
-				err := runInstaller("--update", target, func(line string) {
-					app.QueueUpdateDraw(func() {
-						// Keep the latest progress frame in place, and the full stage history.
-						if strings.HasPrefix(line, "#") || strings.HasSuffix(line, "%") {
-							hint.SetText(line)
-						} else {
-							history.WriteString(line + "\n")
-							logView.SetText(history.String()).ScrollToEnd()
-							hint.SetText(" Working…")
-						}
-					})
-				})
-				app.QueueUpdateDraw(func() {
-					busy = false
-					hint.SetText(" Esc Close   ↑↓ Scroll")
-					after, _ := os.Stat(installedConsole)
-					if err != nil {
-						box.SetTitle(" Update failed ").SetTitleColor(tcell.ColorSalmon)
-						fmt.Fprintln(&history, err)
-					} else {
-						box.SetTitle(" Update complete ").SetTitleColor(tcell.ColorLightGreen)
-						if target != "proxy" && after != nil && (before == nil || !os.SameFile(before, after)) {
-							hint.SetText(" Restart naivectl now?   R Restart now   Esc Later")
-							logView.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
-								if k.Rune() == 'r' || k.Rune() == 'R' {
-									restart = true
-									app.Stop()
-									return nil
-								}
-								return k
-							})
-						}
-					}
-					logView.SetText(history.String()).ScrollToEnd()
-					app.SetFocus(logView)
-				})
-			}()
-		})
-		pages.AddPage("dialog", m, true, true)
-		app.SetFocus(m)
-	}
 	for _, item := range []struct{ label, target string }{
 		{"Check updates for TUI", "tui"}, {"Check updates for NaiveProxy", "proxy"}, {"Check updates for both", "all"},
 	} {
 		updates.AddItem(item.label, "", 0, func() {
 			busy = true
-			view := panel("Checking releases")
-			openDialog(view, 0)
+			logView := tview.NewTextView().SetWrap(true)
+			hint := tview.NewTextView().SetTextColor(tcell.ColorAqua).SetText(" Checking releases…")
+			box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(logView, 0, 1, true).AddItem(hint, 2, 0, false)
+			box.SetBorder(true).SetTitle(" Checking releases ").SetBorderPadding(1, 0, 1, 1)
+			openDialog(box, 0)
+			app.SetFocus(logView)
+			var history strings.Builder
+			appendLine := func(line string) { fmt.Fprintln(&history, line); logView.SetText(history.String()).ScrollToEnd() }
+			startUpdate := func(target string) {
+				busy = true
+				logView.SetInputCapture(nil)
+				box.SetTitle(" Installing update ")
+				hint.SetText(" Working…")
+				appendLine("Starting update.")
+				before, _ := os.Stat(installedConsole)
+				go func() {
+					err := runInstaller("--update", target, func(line string) {
+						app.QueueUpdateDraw(func() {
+							// Keep the latest progress frame in place, and the full stage history.
+							if strings.HasPrefix(line, "#") || strings.HasSuffix(line, "%") {
+								hint.SetText(line)
+							} else {
+								appendLine(line)
+								hint.SetText(" Working…")
+							}
+						})
+					})
+					app.QueueUpdateDraw(func() {
+						busy = false
+						hint.SetText(" Esc Close   ↑↓ Scroll")
+						after, _ := os.Stat(installedConsole)
+						if err != nil {
+							box.SetTitle(" Update failed ").SetTitleColor(tcell.ColorSalmon)
+							fmt.Fprintln(&history, err)
+						} else {
+							box.SetTitle(" Update complete ").SetTitleColor(tcell.ColorLightGreen)
+							if target != "proxy" && after != nil && (before == nil || !os.SameFile(before, after)) {
+								hint.SetText(" Restart naivectl now?   R Restart now   Esc Later")
+								logView.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
+									if k.Rune() == 'r' || k.Rune() == 'R' {
+										restart = true
+										app.Stop()
+										return nil
+									}
+									return k
+								})
+							}
+						}
+						logView.SetText(history.String()).ScrollToEnd()
+						app.SetFocus(logView)
+					})
+				}()
+			}
 			keys := []string{item.target}
 			if item.target == "all" {
 				keys = []string{"tui", "proxy"}
 			}
 			go func() {
-				var log strings.Builder
 				checks := map[string]releaseCheck{}
-				var summaries []string
 				for _, key := range keys {
 					var result releaseCheck
 					err := runInstaller("--check", key, func(line string) {
@@ -479,31 +480,47 @@ func run() error {
 							result = releaseCheck{fields[1], fields[2]}
 							return
 						}
-						log.WriteString(line + "\n")
-						app.QueueUpdateDraw(func() { view.SetText(log.String()).ScrollToEnd() })
+						app.QueueUpdateDraw(func() { appendLine(line) })
 					})
 					if err != nil || result.latest == "" {
 						result = releaseCheck{status: "check failed"}
-						fmt.Fprintln(&log, key+": check failed")
+						if err != nil {
+							app.QueueUpdateDraw(func() { appendLine(err.Error()) })
+						}
 					}
 					checks[key] = result
 					name := "TUI"
 					if key == "proxy" {
 						name = "NaiveProxy"
 					}
-					summaries = append(summaries, result.summary(name))
+					app.QueueUpdateDraw(func() { appendLine(result.summary(name)) })
 				}
 				app.QueueUpdateDraw(func() {
 					busy = false
-					summary := strings.Join(summaries, "\n")
-					if target := availableTarget(item.target, checks); target != "" {
-						offerUpdate(target, summary)
-					} else if strings.Contains(summary, "could not check") {
-						view.SetTitle(" Check results · Esc to close ")
-						view.SetText(summary + "\n\n" + log.String()).ScrollToBeginning()
-					} else {
-						message(summary)
+					box.SetTitle(" Check results ")
+					hint.SetText(" Esc Close   ↑↓ Scroll")
+					target := availableTarget(item.target, checks)
+					if target == "" {
+						return
 					}
+					label := map[string]string{"tui": "TUI", "proxy": "NaiveProxy", "all": "TUI and NaiveProxy"}[target]
+					if target != "tui" {
+						appendLine("Installing a server update briefly restarts the proxy.")
+					}
+					prompt := "Install the update for " + label + "? [Y/n]"
+					hint.SetText(prompt)
+					logView.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
+						switch {
+						case k.Key() == tcell.KeyEnter || k.Rune() == 'y' || k.Rune() == 'Y':
+							appendLine(prompt + " Y")
+							startUpdate(target)
+						case k.Rune() == 'n' || k.Rune() == 'N':
+							dismiss()
+						default:
+							return k
+						}
+						return nil
+					})
 				})
 			}()
 		})
@@ -515,6 +532,10 @@ func run() error {
 		front, _ := pages.GetFrontPage()
 		if front == "dialog" {
 			if k.Key() == tcell.KeyEsc {
+				if cancelTest != nil {
+					cancelTest()
+					cancelTest = nil
+				}
 				dismiss()
 				return nil
 			}
@@ -527,6 +548,55 @@ func run() error {
 			}
 			tab = string(rune('1' + (int(tab[0]-'1')+step)%4))
 			refresh()
+			return nil
+		}
+		if (tab == "1" || tab == "3") && k.Rune() == ' ' {
+			paused = !paused
+			suffix := " · Live "
+			if paused {
+				suffix = " · Paused "
+			}
+			logs.SetTitle(" Service journal" + suffix)
+			events.SetTitle(" Recent events" + suffix)
+			flushJournal()
+			return nil
+		}
+		if tab == "1" && (k.Rune() == 's' || k.Rune() == 'S') {
+			m := tview.NewModal().SetText("Test this VPS connection to speed.cloudflare.com? Download: 10 MB. Upload: 5 MB.").AddButtons([]string{"Cancel", "Run test"})
+			m.SetDoneFunc(func(i int, _ string) {
+				if i != 1 {
+					dismiss()
+					return
+				}
+				testCtx, cancel := context.WithCancel(ctx)
+				cancelTest = cancel
+				view := panel(" VPS speedtest · Esc to cancel ")
+				openDialog(view, 0)
+				go func() {
+					report := func(line string) {
+						app.QueueUpdateDraw(func() {
+							if testCtx.Err() == nil {
+								fmt.Fprintln(view, line)
+								view.ScrollToEnd()
+							}
+						})
+					}
+					err := speedTest(testCtx, measurementHost, report)
+					app.QueueUpdateDraw(func() {
+						if testCtx.Err() != nil {
+							return
+						}
+						if err != nil {
+							fmt.Fprintln(view, "Test failed:", err)
+						}
+						view.SetTitle(" Speedtest result · Esc to close ")
+						cancelTest = nil
+						cancel()
+					})
+				}()
+			})
+			pages.AddPage("dialog", m, true, true)
+			app.SetFocus(m)
 			return nil
 		}
 		switch k.Rune() {
@@ -596,6 +666,48 @@ func run() error {
 		}
 		return k
 	})
+	go followJournal(ctx, &journal)
+	go func() {
+		ticker := time.NewTicker(400 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if journal.hasPendingLine() {
+					app.QueueUpdateDraw(flushJournal)
+				}
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		var probeAt time.Time
+		var online string
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-requestStatus:
+			case <-ticker.C:
+			}
+			svc, netInfo, siteInfo := overview(domain)
+			if time.Since(probeAt) >= 30*time.Second {
+				online = internetStatus(ctx)
+				probeAt = time.Now()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			app.QueueUpdateDraw(func() {
+				status.SetText(svc)
+				network.SetText(netInfo + "\nInternet        " + online)
+				site.SetText(siteInfo)
+			})
+		}
+	}()
 	refresh()
 	if err := app.SetRoot(pages, true).Run(); err != nil {
 		return err

@@ -6,10 +6,10 @@ Open the console with **`sudo naivectl`**. It starts on Overview. The layout fol
 
 | Screen | Keyboard controls |
 | --- | --- |
-| **1 Overview** | Check the service, TLS expiry, TCP and UDP listeners, and TCP congestion control. A notice appears when `/var/www/html` is missing or empty. Press `r` to refresh. |
+| **1 Overview** | Check the service, TLS expiry, TCP and UDP listeners, and TCP congestion control. A notice appears when `/var/www/html` is missing or empty. Service status refreshes every 5 seconds; an HTTPS probe checks Cloudflare reachability every 30 seconds. Press `r` to refresh status or `S` for a manual speedtest (10 MB down, 5 MB up). |
 | **2 Clients** | Select with Up and Down. Press Enter for the endpoint, credential modification time, and export paths. In the card, press **H** to copy HTTPS or **Q** to copy QUIC. Press Esc to return to the list. Use `a` to add a client, `p` to rotate its password, or `d` to revoke access. Esc closes a dialog. |
-| **3 Logs** | Scroll recent service journal entries with the arrow keys or Page Up and Page Down. Press `r` to fetch new entries. |
-| **4 Updates** | View the installed versions and use Up/Down and Enter to check the TUI, NaiveProxy, or both. The result names the latest release for each successfully checked component. Confirm the prompt to install available updates. |
+| **3 Logs** | Scroll recent service journal entries with the arrow keys or Page Up and Page Down. Logs follow the journal automatically. Space pauses or resumes both journal views. Entries received while paused appear on resume. |
+| **4 Updates** | View the installed versions and use Up/Down and Enter to check the TUI, NaiveProxy, or both. The result names the latest release for each successfully checked component. Results appear in the check log. At `[Y/n]`, press Enter or Y to install in the same window, or N to close the window immediately. |
 
 Use Left and Right to switch screens (1–4 are shortcuts) and `q` to quit. Client changes require confirmation and briefly restart the proxy. At least one account must remain.
 
