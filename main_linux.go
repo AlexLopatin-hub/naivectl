@@ -213,6 +213,17 @@ func availableTarget(target string, checks map[string]releaseCheck) string {
 	return a + b
 }
 
+func overviewGrid(status, network, site, events tview.Primitive) *tview.Grid {
+	grid := tview.NewGrid().SetRows(7, 6, 4, -1).SetColumns(-2, -3)
+	for row, pane := range []tview.Primitive{status, network, site} {
+		grid.AddItem(pane, row, 0, 1, 2, 0, 0, false)
+		grid.AddItem(pane, row, 0, 1, 1, 0, 100, false)
+	}
+	grid.AddItem(events, 3, 0, 1, 2, 0, 0, true)
+	grid.AddItem(events, 0, 1, 4, 1, 0, 100, true)
+	return grid
+}
+
 func run() error {
 	data, err := os.ReadFile(config + "/domain")
 	if err != nil {
@@ -239,10 +250,7 @@ func run() error {
 	status, logs := panel("Server health"), panel("Service journal")
 	network, site, events := panel("Network and TLS"), panel("Website"), panel("Recent events")
 	site.SetDynamicColors(true)
-	dashboard := tview.NewGrid().SetColumns(0, 0)
-	dashboard.AddItem(status, 0, 0, 1, 2, 0, 0, false).AddItem(network, 1, 0, 1, 2, 0, 0, false)
-	dashboard.AddItem(status, 0, 0, 1, 1, 0, 100, false).AddItem(network, 0, 1, 1, 1, 0, 100, false)
-	dashboard.AddItem(site, 2, 0, 1, 2, 0, 0, false).AddItem(events, 3, 0, 1, 2, 0, 0, true)
+	dashboard := overviewGrid(status, network, site, events)
 	clients := tview.NewList().ShowSecondaryText(false)
 	clients.SetBorder(true).SetTitle(" Clients ")
 	updates := tview.NewGrid().SetRows(6, 3, 3, 3, 0).SetColumns(0, 0)
@@ -314,11 +322,6 @@ func run() error {
 	app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
 		terminal = screen
 		w, h := screen.Size()
-		if w >= 100 {
-			dashboard.SetRows(7, 1, 3, -1)
-		} else {
-			dashboard.SetRows(7, 6, 3, -1)
-		}
 
 		if dialogGrid != nil {
 			dw, dh := min(w, dialogWidth), min(h, 26)

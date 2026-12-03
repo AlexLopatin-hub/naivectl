@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,5 +142,34 @@ func TestMaskedPreview(t *testing.T) {
 	want := "naive+https://me:********@example.org:443#me-https\nnaive+quic://me:********@example.org:443#me-quic"
 	if maskedLinks("me", "example.org") != want {
 		t.Fatal("unexpected preview")
+	}
+}
+
+func TestOverviewResize(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	status, tls, site, journal := tview.NewBox(), tview.NewBox(), tview.NewBox(), tview.NewBox()
+	grid := overviewGrid(status, tls, site, journal)
+	for _, width := range []int{180, 99, 100, 80} {
+		screen.SetSize(width, 24)
+		grid.SetRect(0, 0, width, 24)
+		grid.Draw(screen)
+		x, y, w, h := status.GetRect()
+		tx, ty, tw, th := tls.GetRect()
+		sx, sy, sw, sh := site.GetRect()
+		jx, jy, jw, jh := journal.GetRect()
+		if tx != x || sx != x || tw != w || sw != w || ty != y+h || sy != ty+th {
+			t.Fatalf("status stack at %d columns", width)
+		}
+		if width >= 100 {
+			if jx != x+w || jy != y || jh != 24 || jx+jw != width {
+				t.Fatalf("right journal at %d columns", width)
+			}
+		} else if jx != x || jy != sy+sh || jw != width {
+			t.Fatalf("bottom journal at %d columns", width)
+		}
 	}
 }
