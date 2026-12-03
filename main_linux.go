@@ -201,16 +201,24 @@ func availableTarget(target string, checks map[string]releaseCheck) string {
 		}
 		return ""
 	}
-	for _, key := range []string{"tui", "proxy"} {
-		if checks[key].status != "current" && checks[key].status != "available" {
-			return ""
-		}
-	}
 	a, b := availableTarget("tui", checks), availableTarget("proxy", checks)
 	if a != "" && b != "" {
 		return "all"
 	}
 	return a + b
+}
+
+func (r releaseCheck) summary(component string) string {
+	switch r.status {
+	case "current":
+		return fmt.Sprintf("%s: the latest version (%s) is installed.", component, r.latest)
+	case "ahead":
+		return fmt.Sprintf("%s: the installed version is newer than the latest stable release (%s).", component, r.latest)
+	case "available":
+		return fmt.Sprintf("%s: a new version is available (%s).", component, r.latest)
+	default:
+		return component + ": could not check for updates."
+	}
 }
 
 func overviewGrid(status, network, site, events tview.Primitive) *tview.Grid {
@@ -253,41 +261,12 @@ func run() error {
 	dashboard := overviewGrid(status, network, site, events)
 	clients := tview.NewList().ShowSecondaryText(false)
 	clients.SetBorder(true).SetTitle(" Clients ")
-	updates := tview.NewGrid().SetRows(6, 3, 3, 3, 0).SetColumns(0, 0)
-	versions := panel("Installed / latest stable")
-	updates.AddItem(versions, 0, 0, 1, 2, 0, 0, false)
-	checks := map[string]releaseCheck{}
-	targets := []string{"tui", "proxy", "all"}
-	labels := []string{"TUI", "NaiveProxy", "both"}
-	var buttons []*tview.Button
-	for i := range targets {
-		for j, verb := range []string{"Check", "Update"} {
-			btn := tview.NewButton(verb + " " + labels[i])
-			if j == 1 {
-				btn.SetDisabled(true)
-			}
-			updates.AddItem(btn, i+1, j, 1, 1, 0, 0, false)
-			buttons = append(buttons, btn)
-		}
-	}
-	renderUpdates := func() {
-		tui, proxy := installedVersions()
-		var lines []string
-		for i, key := range targets {
-			buttons[i*2+1].SetDisabled(availableTarget(key, checks) == "")
-			if i < 2 {
-				current := []string{tui, proxy}[i]
-				state := checks[key]
-				if state.status == "" {
-					state.status = "unchecked"
-				}
-				lines = append(lines, fmt.Sprintf("%-10s %s  ·  %s %s", labels[i], current, state.status, state.latest))
-			}
-		}
-		versions.SetText(strings.Join(lines, "\n"))
-	}
+	updates := tview.NewList().ShowSecondaryText(false)
 	updates.SetBorder(true).SetTitle(" Updates ")
-	for _, list := range []*tview.List{clients} {
+	versions := panel("Installed versions")
+	updatePage := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(versions, 4, 0, false).AddItem(updates, 0, 1, true)
+	for _, list := range []*tview.List{clients, updates} {
 		list.SetSelectedBackgroundColor(tcell.ColorTeal).SetSelectedTextColor(tcell.ColorWhite)
 		list.SetTitleAlign(tview.AlignLeft).SetBorderPadding(0, 0, 1, 1)
 	}
@@ -305,7 +284,7 @@ func run() error {
 	accounts.AddItem(clients, 0, 0, 2, 1, 0, 110, true)
 	accounts.AddItem(details, 0, 1, 2, 1, 0, 110, false)
 	accounts.AddItem(preview, 1, 0, 1, 2, 0, 0, false).AddItem(preview, 0, 0, 0, 0, 0, 110, false)
-	body.AddPage("4", updates, true, false)
+	body.AddPage("4", updatePage, true, false)
 	body.AddPage("1", dashboard, true, true).AddPage("2", accounts, true, false).AddPage("3", logs, true, false)
 	frame := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(header, 1, 0, false).AddItem(body, 0, 1, true).AddItem(footer, 2, 0, false)
 	pages.AddPage("main", frame, true, true)
@@ -380,9 +359,10 @@ func run() error {
 			}
 			app.SetFocus(clients)
 		case "4":
-			renderUpdates()
-			footer.SetText(" ↑↓ / Tab Select   Enter Activate   ←/→ Pages   q Quit")
-			app.SetFocus(buttons[0])
+			tui, proxy := installedVersions()
+			versions.SetText("TUI         " + tui + "\nNaiveProxy  " + proxy)
+			footer.SetText(" ↑↓ Select   Enter Check   ←/→ Pages   q Quit")
+			app.SetFocus(updates)
 		case "3":
 			logs.SetText(output("journalctl", "-u", service, "-n", "150", "--no-pager", "-o", "short-iso"))
 			logs.ScrollToEnd()
@@ -416,10 +396,71 @@ func run() error {
 		app.SetFocus(m)
 	}
 	busy := false
-	for index, item := range []struct{ label, target string }{
-		{"Update TUI", "tui"}, {"Update NaiveProxy", "proxy"}, {"Update everything", "all"},
+	offerUpdate := func(target, summary string) {
+		prompt := summary + "\n\nInstall the available update now?"
+		if target != "tui" {
+			prompt += " A server upgrade briefly restarts the proxy."
+		}
+		m := tview.NewModal().SetText(prompt).AddButtons([]string{"Cancel", "Update"})
+		m.SetDoneFunc(func(i int, _ string) {
+			if i != 1 {
+				dismiss()
+				return
+			}
+			busy = true
+			logView := tview.NewTextView().SetWrap(true)
+			hint := tview.NewTextView().SetTextColor(tcell.ColorAqua).SetText(" Download and verification in progress…")
+			box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(logView, 0, 1, true).AddItem(hint, 2, 0, false)
+			box.SetBorder(true).SetTitle(" Installing update ").SetBorderPadding(1, 0, 1, 1)
+			openDialog(box, 0)
+			var history strings.Builder
+			before, _ := os.Stat(installedConsole)
+			go func() {
+				err := runInstaller("--update", target, func(line string) {
+					app.QueueUpdateDraw(func() {
+						// Keep the latest progress frame in place, and the full stage history.
+						if strings.HasPrefix(line, "#") || strings.HasSuffix(line, "%") {
+							hint.SetText(line)
+						} else {
+							history.WriteString(line + "\n")
+							logView.SetText(history.String()).ScrollToEnd()
+							hint.SetText(" Working…")
+						}
+					})
+				})
+				app.QueueUpdateDraw(func() {
+					busy = false
+					hint.SetText(" Esc Close   ↑↓ Scroll")
+					after, _ := os.Stat(installedConsole)
+					if err != nil {
+						box.SetTitle(" Update failed ").SetTitleColor(tcell.ColorSalmon)
+						fmt.Fprintln(&history, err)
+					} else {
+						box.SetTitle(" Update complete ").SetTitleColor(tcell.ColorLightGreen)
+						if target != "proxy" && after != nil && (before == nil || !os.SameFile(before, after)) {
+							hint.SetText(" Restart naivectl now?   R Restart now   Esc Later")
+							logView.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
+								if k.Rune() == 'r' || k.Rune() == 'R' {
+									restart = true
+									app.Stop()
+									return nil
+								}
+								return k
+							})
+						}
+					}
+					logView.SetText(history.String()).ScrollToEnd()
+					app.SetFocus(logView)
+				})
+			}()
+		})
+		pages.AddPage("dialog", m, true, true)
+		app.SetFocus(m)
+	}
+	for _, item := range []struct{ label, target string }{
+		{"Check updates for TUI", "tui"}, {"Check updates for NaiveProxy", "proxy"}, {"Check updates for both", "all"},
 	} {
-		buttons[2*index].SetSelectedFunc(func() {
+		updates.AddItem(item.label, "", 0, func() {
 			busy = true
 			view := panel("Checking releases")
 			openDialog(view, 0)
@@ -429,12 +470,14 @@ func run() error {
 			}
 			go func() {
 				var log strings.Builder
+				checks := map[string]releaseCheck{}
+				var summaries []string
 				for _, key := range keys {
 					var result releaseCheck
 					err := runInstaller("--check", key, func(line string) {
 						if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "RESULT" {
 							result = releaseCheck{fields[1], fields[2]}
-							line = key + ": " + fields[1] + " · " + fields[2]
+							return
 						}
 						log.WriteString(line + "\n")
 						app.QueueUpdateDraw(func() { view.SetText(log.String()).ScrollToEnd() })
@@ -443,84 +486,26 @@ func run() error {
 						result = releaseCheck{status: "check failed"}
 						fmt.Fprintln(&log, key+": check failed")
 					}
-					app.QueueUpdateDraw(func() { checks[key] = result })
+					checks[key] = result
+					name := "TUI"
+					if key == "proxy" {
+						name = "NaiveProxy"
+					}
+					summaries = append(summaries, result.summary(name))
 				}
 				app.QueueUpdateDraw(func() {
 					busy = false
-					view.SetTitle(" Check finished · Esc to close ")
-					view.SetText(log.String()).ScrollToEnd()
+					summary := strings.Join(summaries, "\n")
+					if target := availableTarget(item.target, checks); target != "" {
+						offerUpdate(target, summary)
+					} else if strings.Contains(summary, "could not check") {
+						view.SetTitle(" Check results · Esc to close ")
+						view.SetText(summary + "\n\n" + log.String()).ScrollToBeginning()
+					} else {
+						message(summary)
+					}
 				})
 			}()
-		})
-		buttons[2*index+1].SetSelectedFunc(func() {
-			target := availableTarget(item.target, checks)
-			if target == "" {
-				return
-			}
-			prompt := map[string]string{"tui": "Update TUI", "proxy": "Update NaiveProxy", "all": "Update both components"}[target] + " to the latest stable release?"
-			if target != "tui" {
-				prompt += " A server upgrade briefly restarts the proxy."
-			}
-			m := tview.NewModal().SetText(prompt).AddButtons([]string{"Cancel", "Update"})
-			m.SetDoneFunc(func(i int, _ string) {
-				if i != 1 {
-					dismiss()
-					return
-				}
-				busy = true
-				logView := tview.NewTextView().SetWrap(true)
-				hint := tview.NewTextView().SetTextColor(tcell.ColorAqua).SetText(" Download and verification in progress…")
-				box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(logView, 0, 1, true).AddItem(hint, 2, 0, false)
-				box.SetBorder(true).SetTitle(" "+item.label+" ").SetBorderPadding(1, 0, 1, 1)
-				openDialog(box, 0)
-				var history strings.Builder
-				before, _ := os.Stat(installedConsole)
-				go func() {
-					err := runInstaller("--update", target, func(line string) {
-						app.QueueUpdateDraw(func() {
-							// Keep the latest progress frame in place, and the full stage history.
-							if strings.HasPrefix(line, "#") || strings.HasSuffix(line, "%") {
-								hint.SetText(line)
-							} else {
-								history.WriteString(line + "\n")
-								logView.SetText(history.String()).ScrollToEnd()
-								hint.SetText(" Working…")
-							}
-						})
-					})
-					app.QueueUpdateDraw(func() {
-						busy = false
-						for _, key := range []string{"tui", "proxy"} {
-							if target == "all" || key == target {
-								delete(checks, key)
-							}
-						}
-						hint.SetText(" Esc Close   ↑↓ Scroll")
-						after, _ := os.Stat(installedConsole)
-						if err != nil {
-							box.SetTitle(" Update failed ").SetTitleColor(tcell.ColorSalmon)
-							fmt.Fprintln(&history, err)
-						} else {
-							box.SetTitle(" Update complete ").SetTitleColor(tcell.ColorLightGreen)
-							if target != "proxy" && after != nil && (before == nil || !os.SameFile(before, after)) {
-								hint.SetText(" Restart naivectl now?   R Restart now   Esc Later")
-								logView.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
-									if k.Rune() == 'r' || k.Rune() == 'R' {
-										restart = true
-										app.Stop()
-										return nil
-									}
-									return k
-								})
-							}
-						}
-						logView.SetText(history.String()).ScrollToEnd()
-						app.SetFocus(logView)
-					})
-				}()
-			})
-			pages.AddPage("dialog", m, true, true)
-			app.SetFocus(m)
 		})
 	}
 	app.SetInputCapture(func(k *tcell.EventKey) *tcell.EventKey {
@@ -557,25 +542,6 @@ func run() error {
 			return nil
 		case 'r':
 			refresh()
-			return nil
-		}
-		if tab == "4" && (k.Key() == tcell.KeyTab || k.Key() == tcell.KeyBacktab || k.Key() == tcell.KeyDown || k.Key() == tcell.KeyUp) {
-			step := 1
-			if k.Key() == tcell.KeyBacktab || k.Key() == tcell.KeyUp {
-				step = len(buttons) - 1
-			}
-			for i, btn := range buttons {
-				if app.GetFocus() == btn {
-					for {
-						i = (i + step) % len(buttons)
-						if !buttons[i].IsDisabled() {
-							app.SetFocus(buttons[i])
-							break
-						}
-					}
-					break
-				}
-			}
 			return nil
 		}
 		if tab != "2" {

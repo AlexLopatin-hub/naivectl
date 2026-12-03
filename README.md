@@ -9,7 +9,7 @@ Open the console with **`sudo naivectl`**. It starts on Overview. The layout fol
 | **1 Overview** | Check the service, TLS expiry, TCP and UDP listeners, and TCP congestion control. A notice appears when `/var/www/html` is missing or empty. Press `r` to refresh. |
 | **2 Clients** | Select with Up and Down. Press Enter for the endpoint, credential modification time, and export paths. In the card, press **H** to copy HTTPS or **Q** to copy QUIC. Press Esc to return to the list. Use `a` to add a client, `p` to rotate its password, or `d` to revoke access. Esc closes a dialog. |
 | **3 Logs** | Scroll recent service journal entries with the arrow keys or Page Up and Page Down. Press `r` to fetch new entries. |
-| **4 Updates** | View the installed versions and use Up/Down or Tab to select a check for the console, proxy, or both. Update buttons become available after a successful check finds an update. **Update both** applies only the available components after both checks succeed. |
+| **4 Updates** | View the installed versions and use Up/Down and Enter to check the TUI, NaiveProxy, or both. The result names the latest release for each successfully checked component. Confirm the prompt to install available updates. |
 
 Use Left and Right to switch screens (1–4 are shortcuts) and `q` to quit. Client changes require confirmation and briefly restart the proxy. At least one account must remain.
 
@@ -65,7 +65,7 @@ Enter your domain when prompted. On a fresh VPS, this mode creates the client `m
 
 ## Update naivectl and NaiveProxy
 
-Open **4 Updates** in `sudo naivectl`, check the desired components, then select an enabled update button. On older servers the first proxy check compares the installed executable with the verified upstream binary to identify a matching release. The update dialog streams download progress, verification, and the final result. After a console upgrade, select Restart now or keep working and reopen it later. Server updates use the existing domain and accounts, with a readiness check and automatic binary rollback. The update menu skips installation prompts and firewall configuration.
+Open **4 Updates** in `sudo naivectl`, check the desired components, then confirm installation if a new version is available. On older servers the first proxy check compares the installed executable with the verified upstream binary to identify a matching release. The update dialog streams download progress, verification, and the final result. After a console upgrade, select Restart now or keep working and reopen it later. Server updates use the existing domain and accounts, with a readiness check and automatic binary rollback. The update menu skips installation prompts and firewall configuration.
 
 Alternatively, run the same installation command again and enter the installed domain. Updates are administrator-initiated. The installer fetches the latest stable console release from this repository and the latest stable proxy server release from `klzgrad/forwardproxy`. It verifies each download against the SHA-256 digest in its GitHub release metadata and checks the console's embedded version.
 

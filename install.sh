@@ -769,7 +769,7 @@ record_server_release() {
 }
 
 check_component() {
-    local component=$1 updating=1 tag digest archive_sha current latest state=current
+    local component=$1 updating=1 tag digest archive_sha current= latest state=current
     begin_operation
     case "$component" in
         tui)
@@ -777,14 +777,14 @@ check_component() {
             current=$("$ctl" --version)
             current=${current#naivectl }
             latest=$tag
-            if [[ $current != "$latest" && $(printf '%s\n' "$latest" "$current" | sort -V | tail -1) == "$latest" ]]; then state=available; fi
+
             ;;
         proxy)
             lookup_server
             latest=$release
             if [[ -s $config_dir/server-release ]]; then
                 current=$(< "$config_dir/server-release")
-                if [[ $current != "$latest" && $(printf '%s\n' "$latest" "$current" | sort -V | tail -1) == "$latest" ]]; then state=available; fi
+
             else
                 # Older installs recorded no release tag. Compare the verified upstream executable.
                 unpack_server
@@ -797,6 +797,9 @@ check_component() {
             ;;
         *) die 'Choose tui or proxy.' ;;
     esac
+    if [[ -n $current && $current != "$latest" ]]; then
+        if [[ $(printf '%s\n' "$latest" "$current" | sort -V | tail -1) == "$latest" ]]; then state=available; else state=ahead; fi
+    fi
     printf 'RESULT %s %s\n' "$state" "$latest"
 }
 

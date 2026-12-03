@@ -126,7 +126,7 @@ func TestClientCardCopy(t *testing.T) {
 func TestUpdateAvailability(t *testing.T) {
 	for _, tc := range []struct{ a, b, want string }{
 		{"", "", ""}, {"current", "current", ""}, {"available", "current", "tui"}, {"current", "available", "proxy"},
-		{"available", "available", "all"}, {"available", "check failed", ""},
+		{"available", "available", "all"}, {"available", "check failed", "tui"}, {"ahead", "current", ""},
 	} {
 		checks := map[string]releaseCheck{"tui": {status: tc.a}, "proxy": {status: tc.b}}
 		if got := availableTarget("all", checks); got != tc.want {
