@@ -222,7 +222,7 @@ func (r releaseCheck) summary(component string) string {
 }
 
 func overviewGrid(status, network, site, events tview.Primitive) *tview.Grid {
-	grid := tview.NewGrid().SetRows(7, 7, 4, -1).SetColumns(-2, -3)
+	grid := tview.NewGrid().SetRows(6, 7, 4, -1).SetColumns(-2, -3)
 	for row, pane := range []tview.Primitive{status, network, site} {
 		grid.AddItem(pane, row, 0, 1, 2, 0, 0, false)
 		grid.AddItem(pane, row, 0, 1, 1, 0, 100, false)
