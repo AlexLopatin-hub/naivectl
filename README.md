@@ -2,16 +2,18 @@
 
 `naivectl` is a keyboard-driven Linux terminal console for running your own NaiveProxy server. Use it over SSH to check server health, issue connection links, rotate a client's password, revoke access, and read the service journal. The installer provisions the console and proxy together. A fresh installation starts with exactly one client named `me`.
 
-Open the console with **`sudo naivectl`**. It starts on Overview. The layout follows the terminal’s rows and columns as you resize the window or zoom the font. At 110 columns the client list and account details appear side by side. In smaller windows press Enter on a client to open its details.
+Open the console with **`sudo naivectl`**. It starts on Overview. The layout follows the terminal’s rows and columns as you resize the window or zoom the font. Overview places service and network information side by side from 100 columns and uses the remaining height for the journal. At 110 columns the client list and account details appear side by side. The selected account previews both links with a masked password. Use H/Q to copy the full HTTPS/QUIC link or Enter to reveal both. In smaller windows press Enter on a client to open its details.
 
 | Screen | Keyboard controls |
 | --- | --- |
 | **1 Overview** | Check the service, TLS expiry, TCP and UDP listeners, and TCP congestion control. A notice appears when `/var/www/html` is missing or empty. Press `r` to refresh. |
-| **2 Clients** | Select with Up and Down. Press Enter for the endpoint, credential modification time, export paths, and named HTTPS and QUIC links, `a` to add a client, `p` to rotate its password, or `d` to revoke access. Esc closes a dialog. |
+| **2 Clients** | Select with Up and Down. Press Enter for the endpoint, credential modification time, and export paths. In the card, press **H** to copy HTTPS or **Q** to copy QUIC. Press Esc to return to the list. Use `a` to add a client, `p` to rotate its password, or `d` to revoke access. Esc closes a dialog. |
 | **3 Logs** | Scroll recent service journal entries with the arrow keys or Page Up and Page Down. Press `r` to fetch new entries. |
-| **4 Updates** | Select **Update TUI**, **Update NaiveProxy**, or **Update everything** with the arrow keys, then press Enter to review and confirm. |
+| **4 Updates** | View the installed versions and use Up/Down or Tab to select a check for the console, proxy, or both. Update buttons become available after a successful check finds an update. **Update both** applies only the available components after both checks succeed. |
 
 Use Left and Right to switch screens (1–4 are shortcuts) and `q` to quit. Client changes require confirmation and briefly restart the proxy. At least one account must remain.
+
+Copying over SSH uses the local terminal's OSC 52 clipboard support. If your terminal blocks clipboard writes, open the account's `links.txt` locally after securely copying it from the VPS. Each line contains one complete link.
 
 ## Install naivectl and NaiveProxy
 
@@ -63,7 +65,7 @@ Enter your domain when prompted. On a fresh VPS, this mode creates the client `m
 
 ## Update naivectl and NaiveProxy
 
-Open **4 Updates** in `sudo naivectl` and choose the component. The update dialog streams download progress, verification, and the final result. After a console upgrade, select Restart now or keep working and reopen it later. Server updates use the existing domain and accounts, with a readiness check and automatic binary rollback. The update menu skips installation prompts and firewall configuration.
+Open **4 Updates** in `sudo naivectl`, check the desired components, then select an enabled update button. On older servers the first proxy check compares the installed executable with the verified upstream binary to identify a matching release. The update dialog streams download progress, verification, and the final result. After a console upgrade, select Restart now or keep working and reopen it later. Server updates use the existing domain and accounts, with a readiness check and automatic binary rollback. The update menu skips installation prompts and firewall configuration.
 
 Alternatively, run the same installation command again and enter the installed domain. Updates are administrator-initiated. The installer fetches the latest stable console release from this repository and the latest stable proxy server release from `klzgrad/forwardproxy`. It verifies each download against the SHA-256 digest in its GitHub release metadata and checks the console's embedded version.
 

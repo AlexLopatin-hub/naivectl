@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"github.com/gdamore/tcell/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,5 +100,46 @@ func TestDownloadOutput(t *testing.T) {
 	}
 	if !slices.Equal(lines, []string{"Downloading", "## 10%", "##### 50%", "########## 100%", "Verified"}) || scan.Err() != nil {
 		t.Fatalf("download output: %q, %v", lines, scan.Err())
+	}
+}
+
+func TestClientCardCopy(t *testing.T) {
+	endpoint := "me:" + strings.Repeat("a", 48) + "@proxy.some-long-but-ordinary-hostname.example.org:443"
+	var copied string
+	card, width, err := clientCard("me", "proxy.example.org", []byte("naive+quic://"+endpoint+"#naive-quic\r\nnaive+https://"+endpoint+"#me-https\r\n"), func(data []byte) { copied = string(data) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	card.SetRect(0, 0, 35, 16)
+	for key, transport := range map[rune]string{'h': "https", 'Q': "quic"} {
+		card.GetInputCapture()(tcell.NewEventKey(tcell.KeyRune, key, tcell.ModNone))
+		if copied != "naive+"+transport+"://"+endpoint+"#me-"+transport {
+			t.Fatal("incorrect clipboard payload")
+		}
+		if width < len(copied)+4 || !slices.Contains(strings.Split(card.GetText(false), "\n"), copied) {
+			t.Fatal("link must occupy its own line and fit the preferred card width")
+		}
+	}
+}
+
+func TestUpdateAvailability(t *testing.T) {
+	for _, tc := range []struct{ a, b, want string }{
+		{"", "", ""}, {"current", "current", ""}, {"available", "current", "tui"}, {"current", "available", "proxy"},
+		{"available", "available", "all"}, {"available", "check failed", ""},
+	} {
+		checks := map[string]releaseCheck{"tui": {status: tc.a}, "proxy": {status: tc.b}}
+		if got := availableTarget("all", checks); got != tc.want {
+			t.Errorf("%v: %q", tc, got)
+		}
+		if got := availableTarget("tui", checks); (got == "tui") != (tc.a == "available") {
+			t.Fatal(tc, got)
+		}
+	}
+}
+
+func TestMaskedPreview(t *testing.T) {
+	want := "naive+https://me:********@example.org:443#me-https\nnaive+quic://me:********@example.org:443#me-quic"
+	if maskedLinks("me", "example.org") != want {
+		t.Fatal("unexpected preview")
 	}
 }

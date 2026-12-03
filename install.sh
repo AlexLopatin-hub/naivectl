@@ -116,9 +116,8 @@ download_asset() {
         --retry 2 --connect-timeout 10 --max-time 120 "${meter[@]}" --output "$2" "$1"
 }
 
-fetch_caddy() {
-    local archive=$work/$archive_name candidate metadata archive_sha
-    local -a candidates=()
+lookup_server() {
+    local metadata
     say 'Checking GitHub for the latest stable NaiveProxy server release.'
     curl -q --fail --silent --show-error --proto '=https' --retry 2 --connect-timeout 10 --max-time 30 \
         --header 'Accept: application/vnd.github+json' \
@@ -136,6 +135,17 @@ fetch_caddy() {
     IFS=$'\t' read -r release archive_sha <<< "$metadata"
     [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && $archive_sha =~ ^sha256:[0-9a-f]{64}$ ]] \
         || die 'GitHub did not provide a valid release tag and SHA-256 digest.'
+}
+
+fetch_caddy() {
+    local archive_sha
+    lookup_server
+    unpack_server
+}
+
+unpack_server() {
+    local archive=$work/$archive_name candidate
+    local -a candidates=()
     say "Downloading NaiveProxy server $release."
     download_asset "https://github.com/klzgrad/forwardproxy/releases/download/$release/$archive_name" "$archive" || die 'Could not download the NaiveProxy server.'
     say 'Verifying the server archive.'
@@ -161,8 +171,8 @@ validate_caddy() {
         || die 'The downloaded server rejected the NaiveProxy configuration.'
 }
 
-stage_console() {
-    local asset=naivectl-linux-amd64 digest tag lookup=$ctl_release_path
+lookup_console() {
+    local asset=naivectl-linux-amd64 lookup=$ctl_release_path
     if [[ ${updating:-0} == 1 ]]; then lookup=latest; fi
     say 'Checking the latest stable naivectl release.'
     curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 45 \
@@ -172,6 +182,11 @@ stage_console() {
     [[ $lookup == latest || $lookup == "tags/$tag" ]] || die 'Mismatched naivectl release.'
     digest=$(jq -er --arg name "$asset" '[.assets[] | select(.name == $name and .state == "uploaded")] | select(length == 1) | .[0].digest' "$work/ctl-release.json")
     [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die 'Missing naivectl asset digest.'
+}
+
+stage_console() {
+    local digest tag asset=naivectl-linux-amd64
+    lookup_console
     say "Downloading naivectl $tag."
     download_asset "https://github.com/$ctl_repo/releases/download/$tag/$asset" "$work/naivectl"
     say 'Verifying the console binary.'
@@ -731,6 +746,8 @@ verify_server() {
         update_pending=0
         say "NaiveProxy server updated to $release."
     fi
+    record_server_release
+
 }
 
 install_console() {
@@ -742,6 +759,45 @@ install_console() {
         staged_binary=
     fi
     "$ctl" --version
+}
+
+record_server_release() {
+    staged_binary=$(mktemp "$config_dir/server-release.XXXXXXXX")
+    printf '%s\n' "$release" > "$staged_binary"
+    mv -fT -- "$staged_binary" "$config_dir/server-release"
+    staged_binary=
+}
+
+check_component() {
+    local component=$1 updating=1 tag digest archive_sha current latest state=current
+    begin_operation
+    case "$component" in
+        tui)
+            lookup_console
+            current=$("$ctl" --version)
+            current=${current#naivectl }
+            latest=$tag
+            if [[ $current != "$latest" && $(printf '%s\n' "$latest" "$current" | sort -V | tail -1) == "$latest" ]]; then state=available; fi
+            ;;
+        proxy)
+            lookup_server
+            latest=$release
+            if [[ -s $config_dir/server-release ]]; then
+                current=$(< "$config_dir/server-release")
+                if [[ $current != "$latest" && $(printf '%s\n' "$latest" "$current" | sort -V | tail -1) == "$latest" ]]; then state=available; fi
+            else
+                # Older installs recorded no release tag. Compare the verified upstream executable.
+                unpack_server
+                if cmp -s -- "$work/caddy" "$binary"; then
+                    record_server_release
+                else
+                    state=available
+                fi
+            fi
+            ;;
+        *) die 'Choose tui or proxy.' ;;
+    esac
+    printf 'RESULT %s %s\n' "$state" "$latest"
 }
 
 update_components() {
@@ -769,6 +825,10 @@ update_components() {
 main() {
     local os_id domain password with_console=1
     (( EUID == 0 )) || die 'Run this installer with sudo or as root.'
+    if [[ $# == 2 && $1 == --check ]]; then
+        check_component "$2"
+        return
+    fi
     if [[ $# == 2 && $1 == --update ]]; then
         update_components "$2"
         return
